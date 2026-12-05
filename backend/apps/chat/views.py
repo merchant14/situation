@@ -24,7 +24,7 @@ class ChatMessageListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         match = self.get_match()
-        return Message.objects.filter(match=match).order_by("created_at")
+        return Message.objects.filter(match=match).order_by("created_at", "id")
 
     def perform_create(self, serializer):
         match = self.get_match()
