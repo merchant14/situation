@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import React, { useEffect, useRef, useState } from "react";
-import { apiRequest } from "../../../../../lib/api";
-import { getRecentChatMessages, type ChatMessage } from "../../../../../lib/chat";
+import { ApiError, apiRequest } from "../../../../../lib/api";
+import { getChatHistory, getRecentChatMessages, type ChatMessage } from "../../../../../lib/chat";
 
 type Message = ChatMessage;
 
@@ -12,6 +12,7 @@ type MatchResponse = { results: { public_id: string; profile: MatchProfile }[] }
 
 function formatTime(isoString: string) {
   const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return "";
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
   const diffMins = Math.floor(diffMs / 60000);
@@ -25,10 +26,22 @@ function formatTime(isoString: string) {
   return date.toLocaleDateString();
 }
 
+function mergeMessages(current: Message[], incoming: Message[]) {
+  const messages = new Map(current.map((message) => [message.id, message]));
+  for (const message of incoming) messages.set(message.id, message);
+  return Array.from(messages.values()).sort((a, b) => {
+    const difference = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+    return difference || a.id.localeCompare(b.id);
+  });
+}
+
 export default function ChatPage({ params }: { params: Promise<{ matchId: string }> }) {
   const { matchId } = React.use(params);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [syncError, setSyncError] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
   const [messages, setMessages] = useState<Message[]>([]);
   const [profile, setProfile] = useState<MatchProfile | null>(null);
   const [input, setInput] = useState("");
@@ -37,49 +50,94 @@ export default function ChatPage({ params }: { params: Promise<{ matchId: string
   const [editText, setEditText] = useState("");
   const [menuOpen, setMenuOpen] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const sendInFlightRef = useRef(false);
 
   const userId = typeof window !== "undefined" ? sessionStorage.getItem("user_id") : null;
 
   useEffect(() => {
+    let active = true;
+    let polling = false;
+    let pollTimer: number | undefined;
     const token = sessionStorage.getItem("access_token");
     if (!token) {
-      setError("Log in to open chat.");
+      setLoadError("Log in to open chat.");
       setLoading(false);
-      return;
+      return () => { active = false; };
+    }
+    const accessToken = token;
+
+    setLoading(true);
+    setLoadError("");
+    setActionError("");
+    setSyncError("");
+    const headers = { Authorization: `Bearer ${accessToken}` };
+
+    async function refreshRecentMessages() {
+      if (polling) return;
+      polling = true;
+      try {
+        const recent = await getRecentChatMessages(matchId, accessToken);
+        if (!active) return;
+        setMessages((current) => mergeMessages(current, recent));
+        setSyncError("");
+      } catch {
+        if (active) setSyncError("We couldn’t check for new messages. We’ll retry shortly.");
+      } finally {
+        polling = false;
+      }
     }
 
-    void apiRequest<void>(`/chat/${matchId}/messages/read/`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }).catch(() => undefined);
-
-    Promise.all([
-      getRecentChatMessages(matchId, token),
-      apiRequest<MatchResponse>("/matches/", { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
-    ])
-      .then(([messages, matches]) => {
-        setMessages(messages.filter((message) => Boolean(message?.body)));
+    async function loadConversation() {
+      try {
+        const [history, matches] = await Promise.all([
+          getChatHistory(matchId, accessToken),
+          apiRequest<MatchResponse>("/matches/", { headers }).catch(() => null),
+        ]);
+        if (!active) return;
+        setMessages(history);
         setProfile(matches?.results.find((match) => match.public_id === matchId)?.profile ?? null);
-      })
-      .catch(() => setError("We couldn’t load this conversation. Please try again."))
-      .finally(() => setLoading(false));
-  }, [matchId]);
+        stickToBottomRef.current = true;
+        setLoading(false);
+        void apiRequest<void>(`/chat/${matchId}/messages/read/`, { method: "POST", headers })
+          .catch(() => {
+            if (active) setSyncError("We couldn’t update the read status for this conversation.");
+          });
+        pollTimer = window.setInterval(() => { void refreshRecentMessages(); }, 5000);
+      } catch (error) {
+        if (!active) return;
+        setLoadError(error instanceof ApiError ? error.message : "We couldn’t load this conversation. Please try again.");
+        setLoading(false);
+      }
+    }
+
+    void loadConversation();
+    return () => {
+      active = false;
+      if (pollTimer !== undefined) window.clearInterval(pollTimer);
+    };
+  }, [matchId, retryCount]);
 
   useEffect(() => {
-    if (!listRef.current) return;
+    if (!listRef.current || !stickToBottomRef.current) return;
     listRef.current.scrollTop = listRef.current.scrollHeight;
   }, [messages]);
 
   async function send() {
-    setError("");
+    if (sending || sendInFlightRef.current) return;
+    setActionError("");
     const body = input.trim();
     if (!body) return;
     if (body.length > 2000) {
-      setError("Message cannot exceed 2000 characters.");
+      setActionError("Message cannot exceed 2000 characters.");
       return;
     }
     const token = sessionStorage.getItem("access_token");
     if (!token) {
-      setError("Please log in.");
+      setActionError("Please log in.");
       return;
     }
+    sendInFlightRef.current = true;
     setSending(true);
     try {
       const message = await apiRequest<Message>(`/chat/${matchId}/messages/`, {
@@ -87,18 +145,24 @@ export default function ChatPage({ params }: { params: Promise<{ matchId: string
         headers: { Authorization: `Bearer ${token}` },
         body: JSON.stringify({ body }),
       });
-      setMessages((m) => [...m, message]);
+      setMessages((current) => mergeMessages(current, [message]));
+      stickToBottomRef.current = true;
       setInput("");
-    } catch {
-      setError("We couldn’t send your message. Please try again.");
+    } catch (error) {
+      setActionError(error instanceof ApiError ? error.message : "We couldn’t send your message. Please try again.");
     } finally {
+      sendInFlightRef.current = false;
       setSending(false);
     }
   }
 
   async function handleDelete(messageId: string) {
+    setActionError("");
     const token = sessionStorage.getItem("access_token");
-    if (!token) return;
+    if (!token) {
+      setActionError("Please log in to delete this message.");
+      return;
+    }
     try {
       await apiRequest(`/chat/${matchId}/messages/${messageId}/delete/`, {
         method: "DELETE",
@@ -111,14 +175,19 @@ export default function ChatPage({ params }: { params: Promise<{ matchId: string
             : msg
         )
       );
-    } catch {
-      setError("We couldn’t delete that message. Please try again.");
+    } catch (error) {
+      setActionError(error instanceof ApiError ? error.message : "We couldn’t delete that message. Please try again.");
     }
   }
 
   async function handleEdit(messageId: string) {
+    if (sending) return;
+    setActionError("");
     const token = sessionStorage.getItem("access_token");
-    if (!token) return;
+    if (!token) {
+      setActionError("Please log in to edit this message.");
+      return;
+    }
     const body = editText.trim();
     if (!body) return;
     setSending(true);
@@ -132,8 +201,8 @@ export default function ChatPage({ params }: { params: Promise<{ matchId: string
       setEditingId(null);
       setEditText("");
       setMenuOpen(null);
-    } catch {
-      setError("We couldn’t save your edit. Please try again.");
+    } catch (error) {
+      setActionError(error instanceof ApiError ? error.message : "We couldn’t save your edit. Please try again.");
     } finally {
       setSending(false);
     }
@@ -153,13 +222,31 @@ export default function ChatPage({ params }: { params: Promise<{ matchId: string
         )}
       </div>
 
-      <div className="mt-6 h-[60vh] overflow-auto rounded-lg border bg-white p-4" ref={listRef}>
-        {loading ? (
-          <p className="text-stone-500">Loading messages…</p>
-        ) : messages.length === 0 ? (
-          <p className="text-stone-500">No messages yet. Say hello!</p>
-        ) : (
-          messages.map((m) => {
+      {loading ? (
+        <div aria-label="Loading conversation" aria-busy="true" className="mt-6 grid h-[60vh] place-items-center rounded-lg border bg-white p-4 text-stone-500">Loading messages…</div>
+      ) : loadError ? (
+        <section role="alert" className="mt-6 rounded-lg border bg-white p-6 text-center">
+          <p className="text-sm text-stone-600">{loadError}</p>
+          <button type="button" onClick={() => setRetryCount((count) => count + 1)} className="mt-4 min-h-11 rounded-xl bg-[#a9513d] px-5 text-sm font-semibold text-white hover:bg-[#923f30] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#a9513d]">Try again</button>
+        </section>
+      ) : (
+        <div
+          className="mt-6 h-[60vh] overflow-auto rounded-lg border bg-white p-4"
+          ref={listRef}
+          role="log"
+          aria-label="Conversation messages"
+          aria-live="polite"
+          onScroll={() => {
+            if (listRef.current) {
+              const { scrollHeight, scrollTop, clientHeight } = listRef.current;
+              stickToBottomRef.current = scrollHeight - scrollTop - clientHeight < 80;
+            }
+          }}
+        >
+          {messages.length === 0 ? (
+            <p className="text-stone-500">No messages yet. Say hello!</p>
+          ) : (
+            messages.map((m) => {
             const isOwn = userId && String(userId) === String(m.sender_id);
             return (
               <div key={m.id} className="mb-4 flex items-end gap-2 group">
@@ -199,7 +286,7 @@ export default function ChatPage({ params }: { params: Promise<{ matchId: string
                   </div>
                 )}
                 <div className={`flex flex-col ${isOwn ? "items-end" : "items-start"}`}>
-                  <div className={`${m.is_deleted ? "italic text-stone-400" : isOwn ? "bg-rose-600 text-white" : "bg-stone-100 text-stone-900"} max-w-xs rounded-xl px-4 py-2`}>
+                  <div className={`${m.is_deleted ? "italic text-stone-400" : isOwn ? "bg-rose-600 text-white" : "bg-stone-100 text-stone-900"} max-w-[min(85vw,24rem)] whitespace-pre-wrap break-words rounded-xl px-4 py-2`}>
                     {editingId === m.id ? (
                       <textarea className="field w-full" value={editText} onChange={(e) => setEditText(e.target.value)} maxLength={2000} />
                     ) : (
@@ -207,25 +294,49 @@ export default function ChatPage({ params }: { params: Promise<{ matchId: string
                     )}
                   </div>
                   <div className="mt-1 flex gap-2 text-xs text-stone-500">
-                    <span>{formatTime(m.created_at)}</span>
+                    <time dateTime={m.created_at} title={new Date(m.created_at).toLocaleString()}>{formatTime(m.created_at)}</time>
                     {m.is_edited && <span>(edited)</span>}
                   </div>
                 </div>
               </div>
             );
-          })
-        )}
-      </div>
-
-      <div className="mt-4 flex gap-3">
-        <textarea className="field flex-1" rows={2} value={input} onChange={(e) => setInput(e.target.value)} placeholder="Write a message… (max 2000)" maxLength={2000} />
-        <div className="flex items-end">
-          <button className="btn-primary" onClick={send} disabled={sending || input.trim().length === 0}>
-            {sending ? "Sending…" : "Send"}
-          </button>
+            })
+          )}
         </div>
-      </div>
-      {error && <p className="notice-error mt-3">{error}</p>}
+      )}
+
+      {!loading && !loadError && (
+        <form className="mt-4" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+          <div className="flex gap-3">
+            <label className="sr-only" htmlFor="chat-message">Message</label>
+            <textarea
+              id="chat-message"
+              aria-describedby="chat-message-help"
+              className="field flex-1"
+              rows={2}
+              value={input}
+              onChange={(event) => { setInput(event.target.value); setActionError(""); }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void send();
+                }
+              }}
+              placeholder="Write a message…"
+              maxLength={2000}
+              disabled={sending}
+            />
+            <div className="flex items-end">
+              <button className="btn-primary" type="submit" disabled={sending || input.trim().length === 0}>
+                {sending ? "Sending…" : "Send"}
+              </button>
+            </div>
+          </div>
+          <p id="chat-message-help" className="mt-1 text-xs text-stone-500">Press Enter to send. Use Shift+Enter for a new line. Maximum 2000 characters.</p>
+        </form>
+      )}
+      {actionError && <p role="alert" className="notice-error mt-3">{actionError}</p>}
+      {syncError && <p role="status" className="mt-3 text-sm text-stone-600">{syncError}</p>}
     </main>
   );
 }
