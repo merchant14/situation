@@ -2,59 +2,109 @@
 
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { AppHeader } from "./app-header";
 import { MobileNav } from "./mobile-nav";
 import { Sidebar } from "./sidebar";
 import { ProfileIdentityProvider } from "./profile-identity";
-import { getCurrentUserId } from "../../lib/api";
+import { ApiError, getCurrentUserId } from "../../lib/api";
+import { getOnboardingStatus, invalidateOnboardingStatus } from "../../lib/onboarding";
 
 export function AppShell({ children }: { children: ReactNode }) {
   const router = useRouter();
-  const [authenticated, setAuthenticated] = useState(false);
+  const pathname = usePathname();
+  const [statusState, setStatusState] = useState<"checking" | "ready" | "error">("checking");
+  const [statusError, setStatusError] = useState("");
+  const [profileExists, setProfileExists] = useState(false);
+  const [preferencesExist, setPreferencesExist] = useState(false);
 
   useEffect(() => {
     let active = true;
-    let resolvingUserId = false;
-    const checkSession = async () => {
-      if (!sessionStorage.getItem("access_token")) {
-        setAuthenticated(false);
+    const checkSession = async (force = false) => {
+      const token = sessionStorage.getItem("access_token");
+      if (!token) {
+        setStatusState("checking");
         router.replace("/login");
         return;
       }
-      const token = sessionStorage.getItem("access_token")!;
-      const userId = sessionStorage.getItem("user_id");
-      if (userId) { setAuthenticated(true); return; }
-      if (resolvingUserId) return;
-      resolvingUserId = true;
+      setStatusState("checking");
+      setStatusError("");
       try {
-        const userId = await getCurrentUserId(token);
-        if (active && sessionStorage.getItem("access_token") === token) {
-          sessionStorage.setItem("user_id", userId);
-          setAuthenticated(true);
+        await getCurrentUserId(token);
+        if (force) invalidateOnboardingStatus(token);
+        const status = await getOnboardingStatus(token);
+        if (!active || sessionStorage.getItem("access_token") !== token) return;
+        setProfileExists(status.profileExists);
+        setPreferencesExist(status.preferencesExist);
+        setStatusState("ready");
+        if (!status.profileExists && !pathname.startsWith("/profile/setup")) {
+          router.replace("/profile/setup");
+        } else if (
+          status.profileExists &&
+          !status.preferencesExist &&
+          !pathname.startsWith("/profile/preferences") &&
+          !pathname.startsWith("/profile/setup")
+        ) {
+          router.replace("/profile/preferences");
         }
-      } catch {
-        if (active && sessionStorage.getItem("access_token") === token) setAuthenticated(true);
-      } finally {
-        resolvingUserId = false;
+      } catch (error) {
+        if (!active || sessionStorage.getItem("access_token") !== token) return;
+        if (error instanceof ApiError && error.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        setStatusError("We couldn’t verify your onboarding status. Check your connection and try again.");
+        setStatusState("error");
       }
     };
-    const onVisibilityChange = () => { if (document.visibilityState === "visible") checkSession(); };
-    checkSession();
-    window.addEventListener("auth-session-changed", checkSession);
-    window.addEventListener("pageshow", checkSession);
-    window.addEventListener("popstate", checkSession);
+    const onSessionChange = () => { void checkSession(true); };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void checkSession();
+    };
+    void checkSession();
+    window.addEventListener("auth-session-changed", onSessionChange);
+    window.addEventListener("onboarding-status-changed", onSessionChange);
+    window.addEventListener("pageshow", onSessionChange);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       active = false;
-      window.removeEventListener("auth-session-changed", checkSession);
-      window.removeEventListener("pageshow", checkSession);
-      window.removeEventListener("popstate", checkSession);
+      window.removeEventListener("auth-session-changed", onSessionChange);
+      window.removeEventListener("onboarding-status-changed", onSessionChange);
+      window.removeEventListener("pageshow", onSessionChange);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [router]);
+  }, [pathname, router]);
 
-  if (!authenticated) return <main className="grid min-h-screen place-items-center bg-[#faf8f8]" aria-label="Checking your session"><div className="h-8 w-8 animate-pulse rounded-full bg-[#e8d4ce]"/></main>;
+  const isProfileSetup = pathname.startsWith("/profile/setup");
+  const isPreferences = pathname.startsWith("/profile/preferences");
+  const blockedByOnboarding =
+    (!profileExists && !isProfileSetup) ||
+    (profileExists && !preferencesExist && !isPreferences && !isProfileSetup);
+
+  if (statusState === "checking" || (statusState === "ready" && blockedByOnboarding)) {
+    return <main className="grid min-h-screen place-items-center bg-[#faf8f8]" aria-label="Checking your session"><div className="h-8 w-8 animate-pulse rounded-full bg-[#e8d4ce"/></main>;
+  }
+
+  if (statusState === "error") {
+    return (
+      <main className="grid min-h-screen place-items-center bg-[#faf8f8] px-5">
+        <section className="max-w-md rounded-2xl border border-[#eadfd9] bg-white p-7 text-center shadow-sm">
+          <p role="alert" className="text-sm leading-6 text-[#6e5c56]">{statusError}</p>
+          <button
+            type="button"
+            onClick={() => {
+              invalidateOnboardingStatus(sessionStorage.getItem("access_token") ?? undefined);
+              setStatusState("checking");
+              window.dispatchEvent(new Event("onboarding-status-changed"));
+            }}
+            className="mt-5 min-h-11 rounded-xl bg-[#a9513d] px-5 text-sm font-semibold text-white hover:bg-[#923f30]"
+          >
+            Try again
+          </button>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#faf8f8] text-[#241713]">

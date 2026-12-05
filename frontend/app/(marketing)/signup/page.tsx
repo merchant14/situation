@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 
-import { ApiError, apiRequest } from "../../../lib/api";
+import { ApiError, apiRequest, getCurrentUserId } from "../../../lib/api";
 
 const inputClass = "field focus:border-[#a9513d] focus:ring-[#f1e2dc]";
 const primaryButtonClass = "inline-flex min-h-12 items-center justify-center rounded-xl bg-[#a9513d] px-5 py-3 font-semibold text-white shadow-sm transition hover:bg-[#913f30] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#873e30] disabled:cursor-not-allowed disabled:opacity-60";
@@ -14,6 +15,7 @@ export default function SignupPage() {
   const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [acceptedPolicies, setAcceptedPolicies] = useState(false);
+  const router = useRouter();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -24,6 +26,7 @@ export default function SignupPage() {
     }
     setSubmitting(true);
     const form = new FormData(event.currentTarget);
+    let registered = false;
     try {
       await apiRequest("/auth/register/", {
         method: "POST",
@@ -35,9 +38,22 @@ export default function SignupPage() {
           accept_privacy: acceptedPolicies,
         }),
       });
-      setComplete(true);
+      registered = true;
+      const login = await apiRequest<{ success: true; data: { access: string; refresh: string } }>("/auth/login/", {
+        method: "POST",
+        body: JSON.stringify({ email: form.get("email"), password: form.get("password") }),
+      });
+      sessionStorage.setItem("access_token", login.data.access);
+      sessionStorage.setItem("refresh_token", login.data.refresh);
+      sessionStorage.setItem("user_id", await getCurrentUserId(login.data.access));
+      router.replace("/profile/setup");
     } catch (error) {
-      setError(error instanceof ApiError ? error.message : "We couldn't create your account. Please try again.");
+      if (registered) {
+        setComplete(true);
+        setError("Your account was created, but we couldn’t sign you in. Please log in to continue.");
+      } else {
+        setError(error instanceof ApiError ? error.message : "We couldn't create your account. Please try again.");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -61,9 +77,10 @@ export default function SignupPage() {
         <h2 className="text-2xl font-bold text-[#302521]">Create your account</h2>
         <p className="mt-2 text-sm text-stone-500">It takes less than a minute.</p>
         {complete ? (
-          <p className="notice-success mt-6">
-            Account created. <Link className="font-semibold underline" href="/login">Log in to continue</Link>.
-          </p>
+          <div className="mt-6 space-y-3">
+            <p role="alert" className="notice-error">{error}</p>
+            <Link className="inline-flex min-h-11 items-center font-semibold text-[#913f30] underline underline-offset-2" href="/login">Log in to continue</Link>
+          </div>
         ) : (
           <form className="mt-7 space-y-5" onSubmit={submit}>
             <label>
