@@ -13,20 +13,20 @@ backend/          Django/DRF API
   apps/accounts/  Initial custom user model (no auth endpoints yet)
   config/         Settings, ASGI/WSGI, API routing
 frontend/         Next.js + TypeScript + Tailwind shell
-compose.yaml      PostgreSQL, backend, frontend services
+compose.yaml      Backend and frontend services
 ```
 
 ## Local setup
 
-1. Copy `.env.example` to `.env` and replace development secrets.
+1. Copy `.env.example` to `.env`, replace development secrets, and set `DATABASE_URL` to the same Neon database used in production.
 2. Run `docker compose up --build`.
 3. Open `http://localhost:3000` for the frontend and `http://localhost:8001/api/v1/health/` for the API health check.
 
-The backend runs migrations on startup. PostgreSQL data persists in the `postgres_data` Docker volume.
+The backend runs migrations on startup and connects to the database configured by `DATABASE_URL`; Docker Compose does not start a local PostgreSQL service.
 
 ## Environment variables
 
-`DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `DATABASE_URL`, and the `POSTGRES_*` variables configure local Django/PostgreSQL. `NEXT_PUBLIC_API_BASE_URL` configures the browser API base URL. The `R2_*` variables are documented as placeholders for the future profile photo feature.
+`DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, and `DATABASE_URL` configure Django. Use the same `DATABASE_URL` target in local and production environments if both should share data. `NEXT_PUBLIC_API_BASE_URL` configures the browser API base URL. The `R2_*` variables are documented as placeholders for the future profile photo feature.
 
 ## Checks
 
@@ -38,11 +38,11 @@ python manage.py check
 python manage.py test
 ```
 
-With Docker running, check PostgreSQL connectivity and migrations through `docker compose up --build`; the backend will only start after PostgreSQL is healthy and executes `python manage.py migrate` first.
+With Docker running, `docker compose up --build` runs `python manage.py migrate` against the database configured by `DATABASE_URL` before starting the backend.
 
 ## Development demo accounts
 
-With Docker running and `DJANGO_DEBUG=true`, create the deterministic local accounts and relationships with `docker compose exec backend python manage.py seed_demo_data`. Rebuild only those reserved demo accounts with `docker compose exec backend python manage.py seed_demo_data --reset`. Credentials, scenarios, reset safeguards, and current API limitations are documented in [docs/demo-data.md](docs/demo-data.md).
+With Docker running and `DJANGO_DEBUG=true`, create the deterministic demo accounts and relationships with `docker compose exec backend python manage.py seed_demo_data`. This writes to the shared database, so do not run it if you do not want demo data in production. Rebuild only those reserved demo accounts with `docker compose exec backend python manage.py seed_demo_data --reset`. Credentials, scenarios, reset safeguards, and current API limitations are documented in [docs/demo-data.md](docs/demo-data.md).
 
 ## API
 
