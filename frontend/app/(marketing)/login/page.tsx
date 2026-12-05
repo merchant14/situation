@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { ApiError, apiRequest } from "../../../lib/api";
+import { getOnboardingStatus } from "../../../lib/onboarding";
 
 type LoginResponse = { success: true; data: { access: string; refresh: string } };
 type CurrentUser = { id: number; email: string; date_of_birth: string; date_joined: string };
@@ -22,6 +23,7 @@ export default function LoginPage() {
     setError("");
     setSubmitting(true);
     const form = new FormData(event.currentTarget);
+    let loggedIn = false;
     try {
       const response = await apiRequest<LoginResponse>("/auth/login/", {
         method: "POST",
@@ -33,11 +35,26 @@ export default function LoginPage() {
       sessionStorage.setItem("access_token", response.data.access);
       sessionStorage.setItem("refresh_token", response.data.refresh);
       sessionStorage.setItem("user_id", String(currentUser.id));
-      router.replace("/discover");
+      loggedIn = true;
+      try {
+        const onboarding = await getOnboardingStatus(response.data.access);
+        router.replace(
+          !onboarding.profileExists
+            ? "/profile/setup"
+            : !onboarding.preferencesExist
+              ? "/profile/preferences"
+              : "/discover",
+        );
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) throw error;
+        router.replace("/discover");
+      }
     } catch (error) {
-      sessionStorage.removeItem("access_token");
-      sessionStorage.removeItem("refresh_token");
-      sessionStorage.removeItem("user_id");
+      if (!loggedIn) {
+        sessionStorage.removeItem("access_token");
+        sessionStorage.removeItem("refresh_token");
+        sessionStorage.removeItem("user_id");
+      }
       setError(error instanceof ApiError ? error.message : "Unable to log in. Please try again.");
     } finally {
       setSubmitting(false);

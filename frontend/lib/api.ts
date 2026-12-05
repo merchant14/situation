@@ -53,8 +53,12 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   }
 
   if (!response.ok) {
-    const body = payload as { message?: string; errors?: unknown } | null;
-    throw new ApiError(firstError(body?.errors) ?? body?.message ?? "Something went wrong. Please try again.", response.status, body?.errors);
+    const body = payload as { message?: string; detail?: string; errors?: unknown } | null;
+    throw new ApiError(
+      firstError(body?.errors) ?? body?.message ?? body?.detail ?? firstError(payload) ?? "Something went wrong. Please try again.",
+      response.status,
+      body?.errors ?? payload,
+    );
   }
   return payload as T;
 }

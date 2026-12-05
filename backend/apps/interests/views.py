@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema
 
 from apps.matches.models import Match
+from apps.preferences.models import Preference
 from apps.profiles.models import Profile
 from apps.moderation.models import Block
 from apps.notifications.models import Notification
@@ -58,6 +59,17 @@ class InterestActionView(APIView):
     def post(self, request):
         serializer = InterestActionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        profile = Profile.objects.filter(user=request.user).first()
+        if profile is None:
+            return Response(
+                {"detail": "Complete your profile before expressing interest."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not Preference.objects.filter(user=request.user).exists():
+            return Response(
+                {"detail": "Complete your connection preferences before expressing interest."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         target = get_object_or_404(Profile, public_id=serializer.validated_data["target_profile_id"], is_active=True)
         if target.user_id == request.user.id:
             return Response({"detail": "You cannot act on your own profile."}, status=status.HTTP_400_BAD_REQUEST)
@@ -86,8 +98,8 @@ class InterestActionView(APIView):
                     recipient=target.user, actor=request.user, kind=Notification.Kind.INTEREST,
                     defaults={
                         "title": "Someone is interested in you",
-                        "body": f"{request.user.profile.display_name} is interested in you.",
-                        "metadata": {"profile_id": str(request.user.profile.public_id)},
+                        "body": f"{profile.display_name} is interested in you.",
+                        "metadata": {"profile_id": str(profile.public_id)},
                     },
                 )
             if reciprocal:
@@ -97,12 +109,13 @@ class InterestActionView(APIView):
                 except IntegrityError:
                     match = Match.objects.get(user_one=first, user_two=second)
                 for recipient, other in ((request.user, target.user), (target.user, request.user)):
+                    other_profile = target if other.id == target.user_id else profile
                     Notification.objects.get_or_create(
                         recipient=recipient, match=match, kind=Notification.Kind.MATCH,
                         defaults={
                             "actor": other,
                             "title": "You have a new match",
-                            "body": f"You matched with {other.profile.display_name}!",
+                            "body": f"You matched with {other_profile.display_name}!",
                             "metadata": {"match_id": str(match.public_id)},
                         },
                     )

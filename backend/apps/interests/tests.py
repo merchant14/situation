@@ -104,6 +104,13 @@ class ProfileInterestsApiTests(APITestCase):
         self.assertNotIn("date_of_birth", discovered)
 
     def test_existing_connection_interest_action_remains_separate(self):
+        Preference.objects.create(
+            user=self.user,
+            connection_goal="situationship",
+            connection_style="emotional",
+            exclusivity="no",
+            meeting_frequency="flexible",
+        )
         self.client.force_authenticate(self.user)
         response = self.client.post(
             "/api/v1/interests/",
@@ -113,6 +120,49 @@ class ProfileInterestsApiTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertTrue(Interest.objects.filter(from_user=self.user, to_user=self.other_user, decision="interested").exists())
         self.assertFalse(self.profile.interests.exists())
+
+    def test_interest_action_requires_profile(self):
+        self.profile.delete()
+        Preference.objects.create(
+            user=self.user,
+            connection_goal="situationship",
+            connection_style="emotional",
+            exclusivity="no",
+            meeting_frequency="flexible",
+        )
+        self.client.force_authenticate(self.user)
+
+        response = self.client.post(
+            "/api/v1/interests/",
+            {"target_profile_id": str(self.other_profile.public_id), "decision": "interested"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["detail"], "Complete your profile before expressing interest.")
+        self.assertFalse(Interest.objects.filter(from_user=self.user).exists())
+
+    def test_interest_action_requires_preferences(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.post(
+            "/api/v1/interests/",
+            {"target_profile_id": str(self.other_profile.public_id), "decision": "interested"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["detail"], "Complete your connection preferences before expressing interest.")
+        self.assertFalse(Interest.objects.filter(from_user=self.user).exists())
+
+    def test_interest_action_requires_authentication(self):
+        response = self.client.post(
+            "/api/v1/interests/",
+            {"target_profile_id": str(self.other_profile.public_id), "decision": "interested"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_profile_update_remains_unchanged(self):
         self.client.force_authenticate(self.user)

@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { ApiError, apiRequest } from "../../../../lib/api";
+import { invalidateOnboardingStatus } from "../../../../lib/onboarding";
 import { preferenceOptions, preferenceSections, type PreferenceField, type Preferences } from "../../../../lib/preferences";
+import { OnboardingSteps } from "../../../components/onboarding-steps";
 
 function fieldErrors(errors: unknown): Partial<Record<PreferenceField, string>> {
   if (!errors || typeof errors !== "object") return {};
@@ -61,22 +63,28 @@ export default function ProfilePreferencesPage() {
     if (!token) { router.replace("/login"); return; }
     setSaving(true); setSaveError(""); setSaved(false);
     try {
+      const isCompleting = !preferences;
       const updated = await apiRequest<Preferences>("/preferences/me/", {
         method: preferences ? "PATCH" : "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: JSON.stringify(values),
       });
       setPreferences(updated); setValues(updated); setSaved(true);
+      if (isCompleting) {
+        invalidateOnboardingStatus(token);
+        window.setTimeout(() => router.push("/discover"), 700);
+      }
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) { router.replace("/login"); return; }
       if (error instanceof ApiError) {
         const mapped = fieldErrors(error.errors); setErrors(mapped);
-        setSaveError(Object.keys(mapped).length ? "Please review the highlighted choices." : "We couldn’t save your preferences. Please try again.");
+        setSaveError(Object.keys(mapped).length ? "Please review the highlighted choices." : error.message);
       } else setSaveError("We couldn’t save your preferences. Please try again.");
     } finally { setSaving(false); }
   }
 
   return <section className="mx-auto max-w-[900px]">
+    <OnboardingSteps current="Preferences" />
     <header className="mb-8">
       <Link href="/profile" className="inline-flex min-h-10 items-center gap-2 rounded-lg text-sm font-medium text-[#795e54] hover:text-[#a9513d] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#a9513d]"><span aria-hidden="true">←</span> Back to profile</Link>
       <p className="mb-2 mt-5 text-[12px] font-medium uppercase tracking-[0.12em] text-[#536b57]">What feels right to you</p>

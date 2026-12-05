@@ -254,6 +254,15 @@ class DemoSeedCommandTests(APITestCase):
         from apps.profiles.models import Profile
         first_profile = Profile.objects.create(user=first, display_name="First", gender="woman", city="Pune")
         second_profile = Profile.objects.create(user=second, display_name="Second", gender="man", city="Mumbai")
+        from apps.preferences.models import Preference
+        for user in (first, second):
+            Preference.objects.create(
+                user=user,
+                connection_goal="situationship",
+                connection_style="emotional",
+                exclusivity="no",
+                meeting_frequency="flexible",
+            )
         self.client.force_authenticate(first)
         first_action = self.client.post("/api/v1/interests/", {"target_profile_id": str(second_profile.public_id), "decision": "interested"}, format="json")
         self.client.force_authenticate(second)

@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError, apiRequest } from "../../../../lib/api";
+import { invalidateOnboardingStatus } from "../../../../lib/onboarding";
+import { OnboardingSteps } from "../../../components/onboarding-steps";
 
 type ExistingProfile = { display_name?: string; gender?: string; city?: string; bio?: string; photo_url?: string | null };
 
@@ -31,7 +33,11 @@ export default function ProfileSetupPage() {
     apiRequest<ExistingProfile>("/profile/me/", { headers: { Authorization: `Bearer ${token}` } })
       .then((data) => { setExisting(data); setPreview(data.photo_url ?? null); })
       .catch((requestError: unknown) => {
-        if (!(requestError instanceof ApiError && requestError.status === 404)) setError("We couldn’t load your profile. Please try again.");
+        if (requestError instanceof ApiError && requestError.status === 401) {
+          router.replace("/login");
+        } else if (!(requestError instanceof ApiError && requestError.status === 404)) {
+          setError("We couldn’t load your profile. Please try again.");
+        }
       })
       .finally(() => setLoading(false));
 
@@ -75,6 +81,7 @@ export default function ProfileSetupPage() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (saving) return;
     setError("");
     if (photoError) return;
     const token = sessionStorage.getItem("access_token");
@@ -83,11 +90,16 @@ export default function ProfileSetupPage() {
     setSaving(true);
     try {
       await apiRequest<ExistingProfile>("/profile/me/", { method: existing ? "PATCH" : "POST", headers: { Authorization: `Bearer ${token}` }, body: formData });
+      invalidateOnboardingStatus(token);
       window.dispatchEvent(new Event("profile-updated"));
       setMessage(existing ? "Your profile changes have been saved." : "Your profile has been created. Next, set your connection preferences.");
       window.setTimeout(() => router.push(existing ? "/profile" : "/profile/preferences"), 700);
-    } catch {
-      setError("We couldn’t save your profile. Please check your details and try again.");
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        router.replace("/login");
+      } else {
+        setError(error instanceof ApiError ? error.message : "We couldn’t save your profile. Please check your details and try again.");
+      }
     } finally {
       setSaving(false);
     }
@@ -95,6 +107,7 @@ export default function ProfileSetupPage() {
 
   return (
     <section className="mx-auto w-full max-w-[820px] pt-8 md:pt-10">
+      <OnboardingSteps current="Profile" />
       <header className="mb-8">
         <p className="mb-2 text-[12px] font-medium uppercase tracking-[0.12em] text-[#9a503f]">YOUR SPACE</p>
         <h1 className="font-serif text-[38px] leading-tight tracking-[-0.035em] text-[#3b2025] sm:text-[46px]">
